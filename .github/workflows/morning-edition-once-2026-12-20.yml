@@ -1,0 +1,172 @@
+name: 朝刊12月20日号を1回だけ配信
+'on':
+  push:
+    branches: [main]
+    paths: ['.github/workflows/morning-edition-once-2026-12-20.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: morning-edition-production
+  cancel-in-progress: false
+
+jobs:
+  daily-delivery:
+    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Verify current publication and deliver at most once
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUNNER_GITHUB_TOKEN: ${{ github.token }}
+          RUN_EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import datetime as dt
+          import json
+          import os
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          from html.parser import HTMLParser
+
+          REPO = 'HIROSN0W/morning-edition-7k3m'
+          PAGES = 'https://hirosn0w.github.io/morning-edition-7k3m/'
+          GUILD = '1578342111294791785'
+          CHANNEL = '1583821432733962461'
+          UA = 'DiscordBot (https://github.com/HIROSN0W/morning-edition-7k3m, 1.0)'
+          ONLY = dt.date(2026, 12, 20)
+          JST = dt.timezone(dt.timedelta(hours=9))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect)
+          def read(url, method='GET', data=None, headers=None):
+              payload = None if data is None else json.dumps(data, ensure_ascii=False).encode('utf-8')
+              req = urllib.request.Request(url, data=payload, headers=headers or {}, method=method)
+              try:
+                  with opener.open(req, timeout=12) as res:
+                      return res.status, res.read(300000)
+              except urllib.error.HTTPError as exc:
+                  return exc.code, b''
+              except (OSError, TimeoutError, ValueError):
+                  return 0, b''
+
+          class Edition(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.date = ''
+                  self.paths = set()
+                  self.articles = 0
+              def handle_starttag(self, tag, attrs):
+                  d = dict(attrs)
+                  if tag == 'meta' and d.get('name') == 'edition-date':
+                      self.date = d.get('content', '')
+                  if tag == 'a' and re.fullmatch(r'[a-z][a-z0-9-]{1,40}\.html', d.get('href', '')) and d['href'] != 'index.html':
+                      self.paths.add(d['href'])
+                  if tag == 'article':
+                      self.articles += 1
+          def parse(payload):
+              p = Edition()
+              p.feed(payload.decode('utf-8', errors='replace'))
+              return p
+          def ready(day, base):
+              code, payload = read(base+'index.html')
+              if code != 200:
+                  return False
+              root = parse(payload)
+              if root.date != day or root.articles or not 3 <= len(root.paths) <= 10:
+                  return False
+              for key in sorted(root.paths):
+                  c, v = read(base+key)
+                  if c != 200:
+                      return False
+                  article = parse(v)
+                  if article.date != day or article.articles != 1:
+                      return False
+              return True
+          def github(path, method='GET', data=None):
+              token = os.environ.get('RUNNER_GITHUB_TOKEN', '')
+              if not token:
+                  return 0, b''
+              return read(f'https://api.github.com/repos/{REPO}/contents/{path}',
+                          method, data, {'Authorization': 'Bearer '+token,
+                          'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json',
+                          'User-Agent': 'morning-edition-delivery/1.0'})
+          def receipt_payload(day, status):
+              return base64.b64encode(json.dumps({'date': day, 'state': status}).encode('utf-8')).decode('ascii')
+          def fail(msg):
+              raise SystemExit(msg)
+          def run(today, dry=False):
+              if today != ONLY:
+                  print('Outside the authorized one-time issue date; no post.')
+                  return
+              day = today.isoformat()
+              base = PAGES+f'editions/{day}/'
+              marker = f'.delivery/{day}.json'
+              old=404
+              if not dry:
+                  old, _ = github(marker+'?ref=main')
+                  if old == 200:
+                      print('A delivery reservation already exists; no duplicate post.')
+                      return
+                  if old != 404:
+                      fail(f'Could not read the delivery reservation (HTTP {old}); no post.')
+              if dry:
+                  code, html = read(PAGES+'editions/2026-12-19/index.html')
+                  if code != 200 or '朝の見出し' not in html.decode('utf-8', errors='replace'):
+                      fail(f'Live sample did not pass public Pages check (HTTP {code}); no post.')
+              else:
+                  for attempt in range(5):
+                      if ready(day, base):
+                          break
+                      if attempt != 4:
+                          time.sleep(20)
+                  else:
+                      fail('Today’s complete edition is not published; no post. A later scheduled check may pick it up.')
+              secret=os.environ.get('DISCORD_WEBHOOK_URL','').strip()
+              if not re.fullmatch(r'https://discord\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{20,}', secret):
+                  fail('Discord webhook secret is missing or malformed; no post.')
+              code, resp=read(secret, headers={'User-Agent':UA})
+              if code != 200:
+                  fail(f'Discord webhook preflight failed (HTTP {code}); no post.')
+              try:
+                  wh=json.loads(resp)
+                  valid=(wh.get('type')==1 and wh.get('guild_id')==GUILD and wh.get('channel_id')==CHANNEL)
+              except (ValueError, AttributeError):
+                  valid=False
+              if not valid:
+                  fail('Discord webhook target does not match the approved channel; no post.')
+              if dry:
+                  print('Dry run: live Pages and approved Discord destination checked; no post or reservation.')
+                  return
+              code, reservation=github(marker,'PUT',{'branch':'main','message':f'Reserve morning edition delivery {day}',
+                               'content':receipt_payload(day,'reserved')})
+              if code != 201:
+                  fail(f'Date reservation not acquired (HTTP {code}); no post.')
+              try:
+                  sha=json.loads(reservation)['content']['sha']
+              except (KeyError, ValueError, TypeError):
+                  fail('Date reserved, but the reservation receipt could not be verified; no post.')
+              code, data=read(secret+'?wait=true','POST',{"content":f"📰 朝の見出し｜{today.month}月{today.day}日号\n{base}index.html",
+                             "allowed_mentions":{"parse":[]}}, {'User-Agent':UA,'Content-Type':'application/json'})
+              try:
+                  msg=json.loads(data) if code==200 else {}
+                  valid=(msg.get('channel_id')==CHANNEL and bool(re.fullmatch(r'[0-9]{17,20}',str(msg.get('id','')))))
+              except (ValueError, AttributeError):
+                  valid=False
+              if not valid:
+                  fail(f'Discord did not confirm delivery (HTTP {code}); the reservation is retained. Do not automatically retry.')
+              code,_=github(marker,'PUT',{'branch':'main','sha':sha,'message':f'Confirm morning edition delivery {day}',
+                            'content':receipt_payload(day,'sent')})
+              if code != 200:
+                  fail(f'Discord confirmed the post but updating its receipt failed (HTTP {code}); do not retry.')
+              print(f'Discord confirmed one delivery for {day}.')
+          if __name__=='__main__':
+              run(dt.datetime.now(JST).date(), os.environ.get('RUN_EVENT')=='workflow_dispatch')
+          PY
