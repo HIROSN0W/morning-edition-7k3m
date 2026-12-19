@@ -57,7 +57,7 @@ jobs:
                   html = res.read(256_000).decode("utf-8")
                   if not all(marker in html for marker in ("朝の見出し", "政治と株式", "AIニュース", "market.html")):
                       stop("The expected published edition is not available; nothing sent.")
-              webhook = read_json(urllib.request.Request(url))
+              webhook = read_json(urllib.request.Request(url, headers={"User-Agent": "DiscordBot (https://github.com/HIROSN0W/morning-edition-7k3m, 1.0)"}))
               if webhook.get("type") != 1 or webhook.get("guild_id") != "1578342111294791785" or webhook.get("channel_id") != channel:
                   stop("Webhook target is not the requested text channel in DotsClaw; nothing sent.")
           except urllib.error.HTTPError as exc:
@@ -71,7 +71,7 @@ jobs:
           }, ensure_ascii=False).encode("utf-8")
           request = urllib.request.Request(
               url + "?wait=true", data=data,
-              headers={"Content-Type": "application/json", "User-Agent": "MorningEdition/1.0"},
+              headers={"Content-Type": "application/json", "User-Agent": "DiscordBot (https://github.com/HIROSN0W/morning-edition-7k3m, 1.0)"},
               method="POST",
           )
           try:
