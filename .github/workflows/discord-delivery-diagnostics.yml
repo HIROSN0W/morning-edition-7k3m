@@ -52,7 +52,7 @@ jobs:
               raise SystemExit(0)
           opener = urllib.request.build_opener(NoRedirect)
           try:
-              with opener.open(urllib.request.Request(url, method="GET"), timeout=12) as res:
+              with opener.open(urllib.request.Request(url, headers={"User-Agent": "DiscordBot (https://github.com/HIROSN0W/morning-edition-7k3m, 1.0)"}, method="GET"), timeout=12) as res:
                   data = json.load(res)
                   matches = data.get("type") == 1 and data.get("guild_id") == "1578342111294791785" and data.get("channel_id") == "1583821432733962461"
                   print(f"Discord: HTTP {res.status}; intended destination: {matches}")
