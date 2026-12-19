@@ -1,0 +1,64 @@
+name: 朝刊通知の接続診断（送信なし）
+'on':
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  connectivity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check GitHub Pages (GET only)
+        run: |
+          python3 - <<'PY'
+          import urllib.error
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect)
+          try:
+              with opener.open("https://hirosn0w.github.io/morning-edition-7k3m/index.html", timeout=12) as res:
+                  page = res.read(256_000).decode("utf-8")
+                  current = all(m in page for m in ("朝の見出し", "政治と株式", "AIニュース", "market.html"))
+                  print(f"Pages: HTTP {res.status}; current edition: {current}")
+          except urllib.error.HTTPError as exc:
+              cloudflare = bool(exc.headers.get("CF-Ray"))
+              print(f"Pages: HTTP {exc.code}; Cloudflare header: {cloudflare}")
+          except Exception as exc:
+              print(f"Pages: request failed ({type(exc).__name__})")
+          PY
+      - name: Check Discord webhook destination (GET only)
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{20,}", url, re.ASCII):
+              print("Discord: secret missing or malformed; GET skipped.")
+              raise SystemExit(0)
+          opener = urllib.request.build_opener(NoRedirect)
+          try:
+              with opener.open(urllib.request.Request(url, method="GET"), timeout=12) as res:
+                  data = json.load(res)
+                  matches = data.get("type") == 1 and data.get("guild_id") == "1578342111294791785" and data.get("channel_id") == "1583821432733962461"
+                  print(f"Discord: HTTP {res.status}; intended destination: {matches}")
+          except urllib.error.HTTPError as exc:
+              cloudflare = bool(exc.headers.get("CF-Ray"))
+              print(f"Discord: HTTP {exc.code}; Cloudflare header: {cloudflare}")
+          except Exception as exc:
+              print(f"Discord: request failed ({type(exc).__name__})")
+          PY
