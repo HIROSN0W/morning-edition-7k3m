@@ -1,0 +1,87 @@
+name: 朝刊をDiscordに試験送信
+'on':
+  workflow_dispatch:
+    inputs:
+      channel_id:
+        description: Discordの送信先チャンネルID
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: morning-edition-discord-test
+  cancel-in-progress: false
+
+jobs:
+  send-once:
+    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the destination and send one test message
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EXPECTED_CHANNEL_ID: ${{ inputs.channel_id }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          def stop(message):
+              sys.exit(message)
+
+          def read_json(req):
+              with opener.open(req, timeout=12) as res:
+                  return json.load(res)
+
+          url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+          channel = os.environ.get("EXPECTED_CHANNEL_ID", "").strip()
+          page = "https://hirosn0w.github.io/morning-edition-7k3m/index.html"
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{20,}", url, re.ASCII):
+              stop("Webhook Secret is missing or is not a supported Discord webhook URL; nothing sent.")
+          if not re.fullmatch(r"[0-9]{17,20}", channel, re.ASCII):
+              stop("Enter the numeric Discord text-channel ID; nothing sent.")
+
+          opener = urllib.request.build_opener(NoRedirect)
+          try:
+              with opener.open(page, timeout=12) as res:
+                  html = res.read(256_000).decode("utf-8")
+                  if not all(marker in html for marker in ("朝の見出し", "政治と株式", "AIニュース", "market.html")):
+                      stop("The expected published edition is not available; nothing sent.")
+              webhook = read_json(urllib.request.Request(url))
+              if webhook.get("type") != 1 or webhook.get("guild_id") != "1578342111294791785" or webhook.get("channel_id") != channel:
+                  stop("Webhook target is not the requested text channel in DotsClaw; nothing sent.")
+          except urllib.error.HTTPError as exc:
+              stop(f"Read-only preflight returned HTTP {exc.code}; nothing sent.")
+          except Exception:
+              stop("Read-only preflight failed; nothing sent.")
+
+          data = json.dumps({
+              "content": "【配信テスト】朝の見出し｜12月19日号\n" + page,
+              "allowed_mentions": {"parse": []},
+          }, ensure_ascii=False).encode("utf-8")
+          request = urllib.request.Request(
+              url + "?wait=true", data=data,
+              headers={"Content-Type": "application/json", "User-Agent": "MorningEdition/1.0"},
+              method="POST",
+          )
+          try:
+              message = read_json(request)
+          except urllib.error.HTTPError as exc:
+              stop(f"Discord returned HTTP {exc.code}; do not retry without checking the destination.")
+          except Exception:
+              stop("Discord did not confirm the result; check the channel before any retry.")
+          message_id = message.get("id", "")
+          if message.get("channel_id") != channel or not re.fullmatch(r"[0-9]{17,20}", str(message_id), re.ASCII):
+              stop("Discord receipt could not be verified; do not retry without checking the channel.")
+          print(f"Sent one test message. Discord message ID: {message_id}")
+          PY
