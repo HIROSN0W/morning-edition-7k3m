@@ -57,8 +57,38 @@ jobs:
                   matches = data.get("type") == 1 and data.get("guild_id") == "1578342111294791785" and data.get("channel_id") == "1583821432733962461"
                   print(f"Discord: HTTP {res.status}; intended destination: {matches}")
           except urllib.error.HTTPError as exc:
+              payload = exc.read(32768).decode("utf-8", errors="replace")
               cloudflare = bool(exc.headers.get("CF-Ray"))
-              print(f"Discord: HTTP {exc.code}; Cloudflare header: {cloudflare}")
+              challenge = exc.headers.get("cf-mitigated", "").lower() == "challenge"
+              print(f"Discord: HTTP {exc.code}; Cloudflare header: {cloudflare}; challenge: {challenge}")
+              codes = sorted(set(re.findall(r"\berror(?:\s+code)?[\s:<>/A-Za-z=\"'\-]{0,60}\b(10(?:09|10|15|16|20|26|46))\b", payload, flags=re.I)))
+              for c in codes:
+                  print(f"Discord diagnostic: Cloudflare error code {c}")
+              try:
+                  details = json.loads(payload)
+              except (ValueError, TypeError):
+                  details = None
+              if isinstance(details, dict):
+                  for key in ("code", "error_code"):
+                      value = details.get(key)
+                      if type(value) is int and 0 <= value <= 999999:
+                          print(f"Discord diagnostic: numeric error code {value}")
+                  print(f"Discord diagnostic: retry_after supplied: {isinstance(details.get('retry_after'), (float, int))}")
+              else:
+                  print("Discord diagnostic: non-JSON response")
+              lower = payload.lower()
+              tags = {
+                  "access_denied": "access denied",
+                  "browser_signature": "browser's signature",
+                  "rate_limited": "you are being rate limited",
+                  "automated_request_denied": "automated requests",
+                  "firewall_rule": "firewall rule",
+                  "blocked": "you have been blocked",
+              }
+              for label, marker in tags.items():
+                  if marker in lower:
+                      print(f"Discord diagnostic: response marker {label}")
+              print(f"Discord diagnostic: Retry-After header: {bool(exc.headers.get('Retry-After'))}")
           except Exception as exc:
               print(f"Discord: request failed ({type(exc).__name__})")
           PY
