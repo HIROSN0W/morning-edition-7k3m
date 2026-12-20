@@ -9,8 +9,9 @@ from urllib.parse import urlsplit
 
 GROUPS = {"politics": "政治", "market": "株式", "monetary": "金融政策", "ai": "AI",
           "domestic": "国内", "local": "地域・三重", "world": "国際", "security": "セキュリティ"}
-ORDER = [("政治と株式", ("politics", "market", "monetary")),
-         ("AIニュース", ("ai",)), ("ほかのニュース", ("domestic", "local", "world", "security"))]
+ORDER = [("politics-market", "政治と株式", ("politics", "market", "monetary")),
+         ("ai-news", "AIニュース", ("ai",)), ("domestic", "国内", ("domestic", "security")),
+         ("mie", "三重", ("local",)), ("world", "国際", ("world",))]
 def esc(text, lo=1, hi=300):
     if not isinstance(text, str) or not lo <= len(text.strip()) <= hi:
         raise ValueError("text length outside editorial bounds")
@@ -22,15 +23,26 @@ def https(link):
         re.search(r'/api(?:/v[0-9]+)?/webhooks/', u.path, re.I)):
         raise ValueError("unexpected source URL")
     return escape(link)
+def youtube(link, kind):
+    host = r'https://(?:www\.)?youtube\.com'
+    media = r'[A-Za-z0-9_-]{11}'
+    watch = r'/watch\?v='+media
+    live = r'/live/'+media
+    channel_live = r'/(?:@[A-Za-z0-9._-]{1,40}|channel/UC[A-Za-z0-9_-]{22})/live'
+    paths = {'video': watch, 'live': '(?:'+'|'.join((watch, live, channel_live))+')'}
+    if kind not in paths or not re.fullmatch(host+paths[kind], link):
+        raise ValueError("unexpected YouTube URL")
+    return https(link)
+
 def read_data(path):
     raw=json.loads(Path(path).read_text(encoding="utf-8"))
     day=dt.date.fromisoformat(raw["date"])
     if str(day)!=raw["date"]:
         raise ValueError("noncanonical date")
     entries=raw["articles"]
-    if not 3<=len(entries)<=10:
-        raise ValueError("select 3 to 10 verified stories")
-    keys=set(); primary_links=set()
+    if not isinstance(entries,list) or len(entries)<3:
+        raise ValueError("select at least 3 verified stories")
+    keys=set()
     for a in entries:
         if not re.fullmatch(r'[a-z][a-z0-9-]{1,40}', a["slug"]) or a["slug"] in keys or a["slug"]=="index":
             raise ValueError("invalid or duplicate article slug")
@@ -43,9 +55,6 @@ def read_data(path):
             raise ValueError("Japanese no-login first source required")
         for src in sources:
             esc(src["label"], 3, 130);https(src["url"])
-        if sources[0]["url"] in primary_links:
-            raise ValueError("duplicate lead source")
-        primary_links.add(sources[0]["url"])
         if not 2<=len(a["parts"])<=5:
             raise ValueError("needs multiple article sections")
         for part in a["parts"]:
@@ -54,10 +63,16 @@ def read_data(path):
                 raise ValueError("unexpected paragraph count")
             for p in part["paragraphs"]:
                 esc(p, 14, 480)
-    return day, entries
+    videos=raw.get("videos",[])
+    if not isinstance(videos,list):
+        raise ValueError("videos must be a list")
+    for video in videos:
+        esc(video["title"],3,105); esc(video["label"],2,55)
+        youtube(video["url"],video["kind"])
+    return day, entries, videos
 
 def render(source, out, css):
-    day, entries=read_data(source)
+    day, entries, videos=read_data(source)
     date=day.isoformat()
     day_jp=f"{day.year}年{day.month}月{day.day}日"
     weekday="月火水木金土日"[day.weekday()]
@@ -75,12 +90,27 @@ def render(source, out, css):
     top=entries[0]
     def front(prefix,home):
         views=[]
-        for label,kinds in ORDER:
+        jumps=[]
+        for section_id,label,kinds in ORDER:
             filtered=[a for a in entries[1:] if a["group"] in kinds]
             if filtered:
                 links=''.join(f'<a class="headline" href="{ref(a,prefix)}">{category(a)}<span class="headline-title">{esc(a["title"])}</span></a>' for a in filtered)
-                views.append(f'<section class="topic"><div class="index-heading"><h2>{label}</h2></div><div class="headlines">{links}</div></section>')
+                jumps.append(f'<a href="#{section_id}">{label}</a>')
+                views.append(f'<section id="{section_id}" class="topic"><div class="index-heading"><h2>{label}</h2></div><div class="headlines">{links}</div></section>')
+        if videos:
+            seen=set()
+            rows=[]
+            for v in videos:
+                if v["url"] in seen:
+                    continue
+                seen.add(v["url"])
+                mark="ライブ・配信枠" if v["kind"]=="live" else "動画"
+                rows.append(f'<a class="headline" href="{youtube(v["url"],v["kind"])}" rel="noreferrer"><span class="category">{mark}</span><span class="headline-title">{esc(v["title"])}<small class="video-source">{esc(v["label"])} · YouTube ↗</small></span></a>')
+            jumps.append('<a href="#news-video">動画で見る</a>')
+            views.append('<section id="news-video" class="topic"><div class="index-heading"><h2>動画で見る</h2></div><div class="headlines">'+''.join(rows)+'</div></section>')
+        nav='<nav class="jumps" aria-label="記事の目次">'+''.join(jumps)+'</nav>'
         body=f"""<div class="front-heading"><h1>朝の見出し</h1><div>{len(entries)}本<span>{day_jp}号</span></div></div>
+{nav}
 <section class="feature"><div class="feature-copy"><h2><a href="{ref(top,prefix)}">{esc(top["title"])}</a></h2>
 <p>{esc(top["deck"])}</p><a class="read" href="{ref(top,prefix)}">記事を読む</a></div>
 <figure class="measure"><figcaption>{category(top)}</figcaption><div class="measure-note">{esc(top["stamp"])}</div></figure></section>

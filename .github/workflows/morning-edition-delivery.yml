@@ -36,6 +36,7 @@ jobs:
           import time
           import urllib.error
           import urllib.request
+          from concurrent.futures import ThreadPoolExecutor
           from html.parser import HTMLParser
 
           REPO = 'HIROSN0W/morning-edition-7k3m'
@@ -83,16 +84,16 @@ jobs:
               if code != 200:
                   return False
               root = parse(payload)
-              if root.date != day or root.articles or not 3 <= len(root.paths) <= 10:
+              if root.date != day or root.articles or len(root.paths) < 3:
                   return False
-              for key in sorted(root.paths):
+              def article_ready(key):
                   c, v = read(base+key)
                   if c != 200:
                       return False
                   article = parse(v)
-                  if article.date != day or article.articles != 1:
-                      return False
-              return True
+                  return article.date == day and article.articles == 1
+              with ThreadPoolExecutor(max_workers=8) as pool:
+                  return all(pool.map(article_ready, sorted(root.paths)))
           def github(path, method='GET', data=None):
               token = os.environ.get('RUNNER_GITHUB_TOKEN', '')
               if not token:
